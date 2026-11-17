@@ -12,11 +12,24 @@ private let kVideoMixer_lockFlags = CVPixelBufferLockFlags(rawValue: .zero)
 final class VideoMixer<T: VideoMixerDelegate> {
     weak var delegate: T?
     var settings: VideoMixerSettings = .default
-    private(set) var inputFormats: [UInt8: CMFormatDescription] = [:]
-    private var currentPixelBuffer: CVPixelBuffer?
+    // ScoreLive patch: camera frames (AVCapture output queue) and externally appended
+    // frames (MediaMixer actor) call `append` concurrently, so shared state is lock-guarded.
+    private let lock = NSLock()
+    private var _inputFormats: [UInt8: CMFormatDescription] = [:]
+    var inputFormats: [UInt8: CMFormatDescription] {
+        lock.lock(); defer { lock.unlock() }
+        return _inputFormats
+    }
+    private var _currentPixelBuffer: CVPixelBuffer?
+    private var currentPixelBuffer: CVPixelBuffer? {
+        get { lock.lock(); defer { lock.unlock() }; return _currentPixelBuffer }
+        set { lock.lock(); _currentPixelBuffer = newValue; lock.unlock() }
+    }
 
     func append(_ track: UInt8, sampleBuffer: CMSampleBuffer) {
-        inputFormats[track] = sampleBuffer.formatDescription
+        lock.lock()
+        _inputFormats[track] = sampleBuffer.formatDescription
+        lock.unlock()
         delegate?.videoMixer(self, track: track, didInput: sampleBuffer)
         switch settings.mode {
         case .offscreen:
@@ -29,7 +42,9 @@ final class VideoMixer<T: VideoMixerDelegate> {
     }
 
     func reset(_ track: UInt8) {
-        inputFormats[track] = nil
+        lock.lock()
+        _inputFormats[track] = nil
+        lock.unlock()
     }
 
     @inline(__always)
