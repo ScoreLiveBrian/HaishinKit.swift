@@ -38,12 +38,11 @@ public final class Screen: ScreenObjectContainerConvertible {
                 return
             }
             renderer.bounds = .init(origin: .zero, size: size)
-            CVPixelBufferPoolCreate(nil, nil, dynamicRangeMode.makePixelBufferAttributes(size), &pixelBufferPool)
+            CVPixelBufferPoolCreate(nil, nil, dynamicRangeMode.makePixelBufferAttributes(size, isGPURendererEnabled: isGPURendererEnabled), &pixelBufferPool)
         }
     }
 
     /// Specifies the gpu rendering enabled.
-    @available(*, deprecated)
     public var isGPURendererEnabled = false {
         didSet {
             guard isGPURendererEnabled != oldValue else {
@@ -54,6 +53,7 @@ public final class Screen: ScreenObjectContainerConvertible {
             } else {
                 renderer = ScreenRendererByCPU(dynamicRangeMode: dynamicRangeMode)
             }
+            CVPixelBufferPoolCreate(nil, nil, dynamicRangeMode.makePixelBufferAttributes(size, isGPURendererEnabled: isGPURendererEnabled), &pixelBufferPool)
         }
     }
 
@@ -97,7 +97,7 @@ public final class Screen: ScreenObjectContainerConvertible {
             } else {
                 renderer = ScreenRendererByCPU(dynamicRangeMode: dynamicRangeMode)
             }
-            CVPixelBufferPoolCreate(nil, nil, dynamicRangeMode.makePixelBufferAttributes(size), &pixelBufferPool)
+            CVPixelBufferPoolCreate(nil, nil, dynamicRangeMode.makePixelBufferAttributes(size, isGPURendererEnabled: isGPURendererEnabled), &pixelBufferPool)
         }
     }
     private(set) var renderer: (any ScreenRenderer) = ScreenRendererByCPU(dynamicRangeMode: .sdr) {
@@ -122,7 +122,7 @@ public final class Screen: ScreenObjectContainerConvertible {
     /// Creates a screen object.
     public init() {
         try? addChild(videoTrackScreenObject)
-        CVPixelBufferPoolCreate(nil, nil, dynamicRangeMode.makePixelBufferAttributes(size), &pixelBufferPool)
+        CVPixelBufferPoolCreate(nil, nil, dynamicRangeMode.makePixelBufferAttributes(size, isGPURendererEnabled: isGPURendererEnabled), &pixelBufferPool)
     }
 
     /// Adds the specified screen object as a child of the current screen object container.
@@ -202,9 +202,14 @@ public final class Screen: ScreenObjectContainerConvertible {
     }
 
     func render(_ sampleBuffer: CMSampleBuffer) -> CMSampleBuffer {
-        try? sampleBuffer.imageBuffer?.lockBaseAddress(Self.lockFlags)
+        let shouldLockBaseAddress = !isGPURendererEnabled
+        if shouldLockBaseAddress {
+            try? sampleBuffer.imageBuffer?.lockBaseAddress(Self.lockFlags)
+        }
         defer {
-            try? sampleBuffer.imageBuffer?.unlockBaseAddress(Self.lockFlags)
+            if shouldLockBaseAddress {
+                try? sampleBuffer.imageBuffer?.unlockBaseAddress(Self.lockFlags)
+            }
         }
         renderer.presentationTimeStamp = sampleBuffer.presentationTimeStamp
         renderer.setTarget(sampleBuffer.imageBuffer)

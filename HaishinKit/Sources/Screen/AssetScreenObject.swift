@@ -101,10 +101,17 @@ public final class AssetScreenObject: ScreenObject, ChromaKeyProcessable {
         guard let sampleBuffer, let pixelBuffer = sampleBuffer.imageBuffer else {
             return nil
         }
-        return CIImage(cvPixelBuffer: pixelBuffer).transformed(by: videoGravity.scale(
+        var image = CIImage(cvPixelBuffer: pixelBuffer, options: renderer.imageOptions).transformed(by: videoGravity.scale(
             bounds.size,
             image: pixelBuffer.size
         ))
+        let region = videoGravity.region(bounds, image: image.extent)
+        if region != image.extent {
+            image = image
+                .cropped(to: region)
+                .transformed(by: .init(translationX: -region.origin.x, y: -region.origin.y))
+        }
+        return image
     }
 
     override func draw(_ renderer: some ScreenRenderer) {

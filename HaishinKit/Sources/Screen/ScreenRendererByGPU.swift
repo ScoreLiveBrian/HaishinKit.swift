@@ -24,16 +24,33 @@ final class ScreenRendererByGPU: ScreenRenderer {
     private var images: [ScreenObject: CIImage] = [:]
     private var pixelBuffer: CVPixelBuffer?
     private let dynamicRangeMode: DynamicRangeMode
+    private let outputColorSpace: CGColorSpace?
     private var backgroundCIColor = CIColor()
     private var roundedRectangleFactory = RoundedRectangleFactory()
 
     init(dynamicRangeMode: DynamicRangeMode) {
         self.dynamicRangeMode = dynamicRangeMode
-        context = dynamicRangeMode.makeCIContext()
-        if let colorSpace = dynamicRangeMode.colorSpace {
-            imageOptions = [.colorSpace: colorSpace]
-        } else {
-            imageOptions = nil
+        switch dynamicRangeMode {
+        case .sdr:
+            let srgb = CGColorSpace(name: CGColorSpace.sRGB)
+            outputColorSpace = srgb
+            let options: [CIContextOption: Any]? = srgb.map {
+                [
+                    .workingFormat: CIFormat.RGBAh.rawValue,
+                    .workingColorSpace: $0,
+                    .outputColorSpace: $0
+                ]
+            }
+            if let device = MTLCreateSystemDefaultDevice() {
+                context = CIContext(mtlDevice: device, options: options)
+            } else {
+                context = CIContext(options: options)
+            }
+            imageOptions = srgb.map { [.colorSpace: $0] }
+        case .hdr:
+            outputColorSpace = dynamicRangeMode.colorSpace
+            context = dynamicRangeMode.makeCIContext()
+            imageOptions = dynamicRangeMode.colorSpace.map { [.colorSpace: $0] }
         }
     }
 
@@ -67,12 +84,13 @@ final class ScreenRendererByGPU: ScreenRenderer {
             return
         }
         let origin = screenObject.bounds.origin
-        if origin.x == 0 && origin.y == 0 {
+        let translateY = bounds.height - origin.y - screenObject.bounds.height
+        if origin.x == 0 && translateY == 0 {
             canvas = image
                 .composited(over: canvas)
         } else {
             canvas = image
-                .transformed(by: .init(translationX: origin.x, y: bounds.height - origin.y - screenObject.bounds.height))
+                .transformed(by: .init(translationX: origin.x, y: translateY))
                 .composited(over: canvas)
         }
     }
@@ -81,7 +99,7 @@ final class ScreenRendererByGPU: ScreenRenderer {
         guard let pixelBuffer else {
             return
         }
-        context.render(canvas, to: pixelBuffer, bounds: canvas.extent, colorSpace: dynamicRangeMode.colorSpace)
+        context.render(canvas.cropped(to: bounds), to: pixelBuffer, bounds: bounds, colorSpace: outputColorSpace)
         dynamicRangeMode.attach(pixelBuffer)
     }
 }

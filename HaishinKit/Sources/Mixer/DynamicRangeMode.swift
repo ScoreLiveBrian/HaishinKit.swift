@@ -87,15 +87,20 @@ public enum DynamicRangeMode: Sendable {
         return CIContext(mtlDevice: device, options: contextOptions)
     }
 
-    func makePixelBufferAttributes(_ size: CGSize) -> CFDictionary {
+    func makePixelBufferAttributes(_ size: CGSize, isGPURendererEnabled: Bool = false) -> CFDictionary {
         switch self {
         case .sdr:
-            return [
-                kCVPixelBufferPixelFormatTypeKey: NSNumber(value: pixelFormat),
+            let format = isGPURendererEnabled ? kCVPixelFormatType_32BGRA : pixelFormat
+            var attributes: [CFString: Any] = [
+                kCVPixelBufferPixelFormatTypeKey: NSNumber(value: format),
                 kCVPixelBufferMetalCompatibilityKey: kCFBooleanTrue,
                 kCVPixelBufferWidthKey: NSNumber(value: Int(size.width)),
                 kCVPixelBufferHeightKey: NSNumber(value: Int(size.height))
-            ] as CFDictionary
+            ]
+            if isGPURendererEnabled {
+                attributes[kCVPixelBufferIOSurfacePropertiesKey] = [:] as CFDictionary
+            }
+            return attributes as CFDictionary
         case .hdr:
             return [
                 kCVPixelBufferPixelFormatTypeKey: NSNumber(value: videoFormat),

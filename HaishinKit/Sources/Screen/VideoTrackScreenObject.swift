@@ -92,6 +92,12 @@ public final class VideoTrackScreenObject: ScreenObject, ChromaKeyProcessable {
             bounds.size,
             image: pixelBuffer.size
         ))
+        let region = videoGravity.region(bounds, image: image.extent)
+        if region != image.extent {
+            image = image
+                .cropped(to: region)
+                .transformed(by: .init(translationX: -region.origin.x, y: -region.origin.y))
+        }
         if effects.isEmpty {
             return image
         } else {
