@@ -233,6 +233,13 @@ public final class Screen: ScreenObjectContainerConvertible {
     }
 
     func reset() {
+        // Capture may deliver a frame before the first display tick after restart.
+        // Do not compare that new epoch against the previous display-link time:
+        // a stale negative latency would move output PTS into the future and
+        // the monotonic guard would then reject subsequent frames.
+        targetTimestamp = 0
+        videoCaptureLatency = 0
+        presentationTimeStamp = .zero
         let screens: [VideoTrackScreenObject] = root.getScreenObjects()
         for screen in screens {
             screen.reset()
