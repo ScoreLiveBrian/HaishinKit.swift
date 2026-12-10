@@ -380,6 +380,8 @@ public final actor MediaMixer {
             }
         case .offscreen:
             Task { @ScreenActor in
+                // Offscreen rendering may restart after a passthrough period; start a new timing epoch.
+                screen.resetTiming()
                 displayLink.preferredFramesPerSecond = await Int(frameRate)
                 displayLink.startRunning()
                 for await updateFrame in displayLink.updateFrames {
