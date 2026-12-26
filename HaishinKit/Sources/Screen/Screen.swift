@@ -109,6 +109,7 @@ public final class Screen: ScreenObjectContainerConvertible {
     }
     private(set) var targetTimestamp: TimeInterval = 0.0
     private(set) var videoTrackScreenObject = VideoTrackScreenObject()
+    private var pendingLatency: TimeInterval = 0
     private var videoCaptureLatency: TimeInterval = 0.0
     private var root: ScreenObjectContainer = .init()
     private var outputFormat: CMFormatDescription?
@@ -174,6 +175,9 @@ public final class Screen: ScreenObjectContainerConvertible {
         if let dictionary = CVBufferCopyAttachments(pixelBuffer, .shouldNotPropagate) {
             CVBufferSetAttachments(pixelBuffer, dictionary, .shouldPropagate)
         }
+        #if os(iOS)
+        videoCaptureLatency += max(-0.001, min(0.001, (pendingLatency - videoCaptureLatency) * 0.1))
+        #endif
         let presentationTimeStamp = CMTime(seconds: updateFrame.timestamp - videoCaptureLatency, preferredTimescale: Self.preferredTimescale)
         guard self.presentationTimeStamp <= presentationTimeStamp else {
             return nil
@@ -229,7 +233,14 @@ public final class Screen: ScreenObjectContainerConvertible {
         }
         let hostPresentationTimeStamp = presentationTimeStamp.convertTime(from: synchronizationClock)
         let diff = ceil((targetTimestamp - hostPresentationTimeStamp.seconds) * 10000) / 10000
+        #if os(iOS)
+        // A delayed callback must not move the clock by an entire frame.
+        // Limit drift correction to 1 ms per output tick, even for bursts.
+        guard diff.isFinite, abs(diff) < 0.5 else { return }
+        pendingLatency = diff
+        #else
         videoCaptureLatency = diff
+        #endif
     }
 
     /// Forgets the previous display-link epoch.
@@ -241,6 +252,7 @@ public final class Screen: ScreenObjectContainerConvertible {
     func resetTiming() {
         targetTimestamp = 0
         videoCaptureLatency = 0
+        pendingLatency = 0
         presentationTimeStamp = .zero
     }
 

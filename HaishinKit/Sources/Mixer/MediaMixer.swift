@@ -129,8 +129,11 @@ public final actor MediaMixer {
     private lazy var audioIO = AudioCaptureUnit(session, isMultiTrackAudioMixingEnabled: isMultiTrackAudioMixingEnabled)
     private lazy var videoIO = VideoCaptureUnit(session)
     private lazy var session: (any CaptureSessionConvertible) = captureSessionMode.makeSession()
-    @ScreenActor
-    private lazy var displayLink = DisplayLinkChoreographer()
+    #if os(iOS)
+    @ScreenActor private lazy var displayLink = OffscreenFrameClock()
+    #else
+    @ScreenActor private lazy var displayLink = DisplayLinkChoreographer()
+    #endif
 
     /// Creates a new instance.
     ///
@@ -384,7 +387,12 @@ public final actor MediaMixer {
                 screen.resetTiming()
                 displayLink.preferredFramesPerSecond = await Int(frameRate)
                 displayLink.startRunning()
+                var previousTick: TimeInterval?
                 for await updateFrame in displayLink.updateFrames {
+                    #if os(iOS)
+                    if let previousTick, updateFrame.timestamp - previousTick < 0.002 { continue }
+                    previousTick = updateFrame.timestamp
+                    #endif
                     guard let buffer = screen.makeSampleBuffer(updateFrame) else {
                         continue
                     }
