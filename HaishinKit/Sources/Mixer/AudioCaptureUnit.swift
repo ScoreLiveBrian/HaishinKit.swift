@@ -2,12 +2,18 @@ import AVFoundation
 
 final class AudioCaptureUnit: CaptureUnit {
     let lockQueue = DispatchQueue(label: "com.haishinkit.HaishinKit.AudioCaptureUnit.lock")
+    func compensateMicrophone(_ enabled: Bool) {
+        lockQueue.sync {
+            (audioMixer as? AudioMixerByMultiTrack)?.compensateMicrophone = enabled
+        }
+    }
+
     var mixerSettings: AudioMixerSettings {
         get {
-            audioMixer.settings
+            lockQueue.sync { audioMixer.settings }
         }
         set {
-            audioMixer.settings = newValue
+            lockQueue.sync { audioMixer.settings = newValue }
         }
     }
     var isMonitoringEnabled = false {
@@ -21,7 +27,7 @@ final class AudioCaptureUnit: CaptureUnit {
     }
     var isMultiTrackAudioMixingEnabled = false
     var inputFormats: [UInt8: AVAudioFormat] {
-        return audioMixer.inputFormats
+        return lockQueue.sync { audioMixer.inputFormats }
     }
     var output: AsyncStream<(AVAudioPCMBuffer, AVAudioTime)> {
         AsyncStream<(AVAudioPCMBuffer, AVAudioTime)> { continutation in
@@ -57,10 +63,10 @@ final class AudioCaptureUnit: CaptureUnit {
     var devices: [UInt8: AudioDeviceUnit] = [:]
     #endif
 
-    private let session: (any CaptureSessionConvertible)
+    private var session: (any CaptureSessionConvertible)
     private var continutation: AsyncStream<(AVAudioPCMBuffer, AVAudioTime)>.Continuation?
 
-    init(_ session: (some CaptureSessionConvertible), isMultiTrackAudioMixingEnabled: Bool) {
+    init(_ session: (any CaptureSessionConvertible), isMultiTrackAudioMixingEnabled: Bool) {
         self.session = session
         self.isMultiTrackAudioMixingEnabled = isMultiTrackAudioMixingEnabled
     }
@@ -83,7 +89,7 @@ final class AudioCaptureUnit: CaptureUnit {
 
     @available(tvOS 17.0, *)
     func makeDataOutput(_ track: UInt8) -> AudioDeviceUnitDataOutput {
-        return .init(track: track, audioMixer: audioMixer)
+        return lockQueue.sync { .init(track: track, audioMixer: audioMixer) }
     }
     #endif
 
@@ -99,6 +105,21 @@ final class AudioCaptureUnit: CaptureUnit {
             break
         }
     }
+
+    #if os(iOS)
+    func usesCaptureSession(_ candidate: CaptureSession) -> Bool {
+        (session as? CaptureSession) === candidate
+    }
+
+    // Only called by MediaMixer if the dedicated session cannot start.
+    // Keep the same audio delegate, mixer settings and time anchor.
+    func moveCapture(to destination: any CaptureSessionConvertible) {
+        let wasSuspended = isSuspended
+        if !wasSuspended { session.configuration { _ in suspend() } }
+        session = destination
+        if !wasSuspended { session.configuration { _ in resume() } }
+    }
+    #endif
 
     @available(tvOS 17.0, *)
     func suspend() {

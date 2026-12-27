@@ -5,9 +5,19 @@ import Foundation
 final class AudioMixerByMultiTrack: AudioMixer {
     private static let defaultSampleTime: AVAudioFramePosition = 0
 
+    var compensateMicrophone = false {
+        didSet {
+            if compensateMicrophone && micDelay == nil { micDelay = MicrophoneDelay() }
+        }
+    }
+    private var micDelay: MicrophoneDelay?
+
     weak var delegate: (any AudioMixerDelegate)?
     var settings = AudioMixerSettings.default {
         didSet {
+            if settings.isMuted || settings.tracks[0]?.isMuted == true || settings.tracks[0]?.volume == 0 {
+                micDelay?.reset()
+            }
             if let inSourceFormat, settings.invalidateOutputFormat(oldValue) {
                 outputFormat = settings.makeOutputFormat(inSourceFormat)
             }
@@ -194,6 +204,13 @@ final class AudioMixerByMultiTrack: AudioMixer {
 extension AudioMixerByMultiTrack: AudioMixerTrackDelegate {
     // MARK: AudioMixerTrackDelegate
     func track(_ track: AudioMixerTrack<AudioMixerByMultiTrack>, didOutput audioPCMBuffer: AVAudioPCMBuffer, when: AVAudioTime) {
+        if track.id == 0, let micDelay {
+            if settings.isMuted || track.settings.isMuted || track.settings.volume == 0 {
+                micDelay.reset()
+            } else {
+                micDelay.process(audioPCMBuffer, enabled: compensateMicrophone)
+            }
+        }
         delegate?.audioMixer(self, track: track.id, didInput: audioPCMBuffer, when: when)
         buffers[track.id]?.append(audioPCMBuffer, when: when)
         if settings.mainTrack == track.id {

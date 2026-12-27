@@ -126,7 +126,11 @@ public final actor MediaMixer {
     private var outputs: [any MediaMixerOutput] = []
     private var subscriptions: [Task<Void, Never>] = []
     private var isInBackground = false
-    private lazy var audioIO = AudioCaptureUnit(session, isMultiTrackAudioMixingEnabled: isMultiTrackAudioMixingEnabled)
+    // Track zero drives multi-track mixing even when its volume is zero.
+    // Video commits must not stop its microphone callbacks.
+    private var microphoneSession: CaptureSession?
+    private var microphoneErrors: Task<Void, Never>?
+    private lazy var audioIO = AudioCaptureUnit(microphoneSession ?? session, isMultiTrackAudioMixingEnabled: isMultiTrackAudioMixingEnabled)
     private lazy var videoIO = VideoCaptureUnit(session)
     private lazy var session: (any CaptureSessionConvertible) = captureSessionMode.makeSession()
     #if os(iOS)
@@ -140,12 +144,19 @@ public final actor MediaMixer {
     /// - Parameters:
     ///   - captureSessionMode: Specifies the capture session mode.
     ///   - multiTrackAudioMixingEnabled: Specifies the feature to mix multiple audio tracks. For example, it is possible to mix .appAudio and .micAudio from ReplayKit.
+    ///   - independentMicrophone: iOS only. Keep microphone capture running during camera reconfiguration.
     public init(
         captureSessionMode: CaptureSessionMode = .single,
-        multiTrackAudioMixingEnabled: Bool = false
+        multiTrackAudioMixingEnabled: Bool = false,
+        independentMicrophone: Bool = false
     ) {
         self.captureSessionMode = captureSessionMode
         self.isMultiTrackAudioMixingEnabled = multiTrackAudioMixingEnabled
+        #if os(iOS)
+        if independentMicrophone, captureSessionMode != .manual {
+            microphoneSession = CaptureSession()
+        }
+        #endif
     }
 
     /// Attaches a video device.
@@ -196,6 +207,9 @@ public final actor MediaMixer {
         return try await withCheckedThrowingContinuation { continuation in
             do {
                 try audioIO.attachAudio(track, device: device, configuration: configuration)
+                #if os(iOS)
+                if session.isRunning { startMicrophoneIfNeeded() }
+                #endif
                 continuation.resume()
             } catch {
                 continuation.resume(throwing: Error.failedToAttach(error))
@@ -298,6 +312,11 @@ public final actor MediaMixer {
         self.dynamicRangeMode = dynamicRangeMode
     }
 
+    /// Match track zero to an external main camera with 100 ms transport latency.
+    public func compensateMicrophoneForExternalCamera(_ enabled: Bool) {
+        audioIO.compensateMicrophone(enabled)
+    }
+
     /// Sets the audio mixer settings.
     public func setAudioMixerSettings(_ settings: AudioMixerSettings) {
         audioIO.mixerSettings = settings
@@ -308,11 +327,53 @@ public final actor MediaMixer {
         audioIO.isMonitoringEnabled = monitoringEnabled
     }
 
+    #if os(iOS)
+    public var usesIndependentMicrophone: Bool {
+        guard let mic = microphoneSession else { return false }
+        return audioIO.usesCaptureSession(mic)
+    }
+
+    private func startMicrophoneIfNeeded() {
+        guard let mic = microphoneSession, !audioIO.devices.isEmpty, !audioIO.isSuspended else { return }
+        if mic.isRunning {
+            mic.startRunningIfNeeded()
+        } else {
+            let errors = mic.runtimeError
+            microphoneErrors?.cancel()
+            microphoneErrors = Task { [weak self] in
+                for await error in errors {
+                    guard !Task.isCancelled else { return }
+                    await self?.recoverMicrophone(error)
+                }
+            }
+            mic.startRunning()
+        }
+        // An interruption is temporary. Do not migrate live capture during a call.
+        guard !mic.session.isInterrupted else { return }
+        guard !mic.isCapturing || mic.session.connections.isEmpty else { return }
+        logger.warn("Independent microphone unavailable, restoring shared capture")
+        microphoneErrors?.cancel()
+        microphoneErrors = nil
+        mic.stopRunning()
+        audioIO.moveCapture(to: session)
+        microphoneSession = nil
+    }
+
+    private func recoverMicrophone(_ error: AVError) {
+        guard isRunning, !isInBackground, !audioIO.isSuspended,
+              error.code == .mediaServicesWereReset || error.code == .unknown else { return }
+        microphoneSession?.startRunningIfNeeded()
+    }
+    #endif
+
     /// Starts capturing from input devices.
     ///
     /// Internally, it is called either when the view is attached or just before publishing. In other cases, please call this method if you want to manually start the capture.
     @available(tvOS 17.0, *)
     public func startCapturing() {
+        #if os(iOS)
+        startMicrophoneIfNeeded()
+        #endif
         guard !session.isRunning else {
             session.startRunningIfNeeded()
             return
@@ -332,6 +393,9 @@ public final actor MediaMixer {
     /// Stops capturing from input devices.
     @available(tvOS 17.0, *)
     public func stopCapturing() {
+        microphoneErrors?.cancel()
+        microphoneErrors = nil
+        microphoneSession?.stopRunning()
         guard session.isRunning else {
             return
         }
@@ -348,6 +412,31 @@ public final actor MediaMixer {
     ///   - track: Track number used for mixing.
     public func append(_ audioBuffer: AVAudioBuffer, when: AVAudioTime, track: UInt8 = 0) {
         audioIO.append(track, buffer: audioBuffer, when: when)
+    }
+
+    /// A secondary PCM producer must not wait for video session commits while
+    /// the capture delegate keeps rendering the primary audio track.
+    public final class SecondaryPCMInput: @unchecked Sendable {
+        private weak var unit: AudioCaptureUnit?
+        private let track: UInt8
+
+        fileprivate init(unit: AudioCaptureUnit, track: UInt8) {
+            self.unit = unit
+            self.track = track
+        }
+
+        /// Call from a serial decoder worker, never the capture delegate.
+        /// Synchronous handoff keeps at most one packet outstanding per worker.
+        public func append(_ buffer: AVAudioPCMBuffer, when: AVAudioTime) {
+            guard let unit else { return }
+            unit.lockQueue.sync {
+                unit.append(track, buffer: buffer, when: when)
+            }
+        }
+    }
+
+    public func secondaryPCMInput(track: UInt8) -> SecondaryPCMInput {
+        SecondaryPCMInput(unit: audioIO, track: track)
     }
 
     /// Configurations for the AVCaptureSession.
@@ -414,6 +503,7 @@ public final actor MediaMixer {
             videoIO.suspend()
         } else {
             videoIO.resume()
+            microphoneSession?.startRunningIfNeeded()
             session.startRunningIfNeeded()
         }
     }
@@ -437,6 +527,7 @@ public final actor MediaMixer {
             let options = AVAudioSession.InterruptionOptions(rawValue: optionsValue ?? 0)
             if options.contains(.shouldResume) {
                 audioIO.resume()
+                microphoneSession?.startRunningIfNeeded()
             }
             logger.info("Audio resumed after system interruption")
         default: ()
